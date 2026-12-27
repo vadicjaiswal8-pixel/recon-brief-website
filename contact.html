@@ -56,8 +56,8 @@
 <input id="f-consent" type="checkbox" name="consent" aria-labelledby="zf-ptxt" aria-required="true" aria-describedby="zf-perr">
 <div class="zf-ptxt" id="zf-ptxt">
 <p><strong>Privacy Policy</strong></p>
-<p>By submitting this form, you agree that Recon Brief may collect and use the information provided, including your name, email address, company name and message, to respond to your enquiry and communicate with you regarding our services.</p>
-<p>We respect your privacy and will handle your personal information in accordance with our Privacy Policy. Your enquiry is delivered to us by email through a form-delivery service.</p>
+<p>By submitting this form, you agree that Recon Brief may collect and use the information provided, including your name, email address, company or institution, phone number and message, to respond to your enquiry and communicate with you regarding our services.</p>
+<p>Your enquiry is stored in our customer management system, and we may send you an automatic email acknowledging it. A copy is also delivered to us by email through a form-delivery service. You can unsubscribe from our emails at any time using the link in them.</p>
 <p>Please review our <a href="https://www.reconbrief.in/trust-and-privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> to understand how your information is collected, used and protected.</p>
 <p><strong>Your information will not be sold to third parties.</strong></p>
 <div id="zf-perr" class="zf-perr" aria-live="polite" style="visibility:hidden;">Please accept the Privacy Policy to continue.</div>
@@ -66,13 +66,17 @@
 <button type="submit" id="formsubmit" class="btn formsubmit" aria-label="Send message"><span class="spin" aria-hidden="true"></span><span class="lbl">Send message</span></button>
 </form>
 <script>
-/* Contact form: sends the enquiry to support@reconbrief.in by email through Web3Forms (https://web3forms.com).
-   ONE-TIME SETUP: replace the placeholder below with your free Web3Forms access key (it is safe to be public). */
+/* Contact form: sends each enquiry to the Recon Brief CRM (which saves it and emails the visitor an acknowledgement)
+   and, as a safety net, to support@reconbrief.in through Web3Forms (https://web3forms.com).
+   The visitor sees "Thank you" as soon as EITHER of the two accepts the message.
+   SETUP: (1) put your free Web3Forms access key in ACCESS_KEY (it is safe to be public); (2) CRM_URL is your CRM address. */
 (function(){
+	var isLocal = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);   /* on your own computer, talk to the CRM on your own computer */
+	var CRM_URL = (window.RB_CRM_URL || (isLocal ? 'http://localhost:3000' : 'https://crm.reconbrief.in')).replace(/\/$/, '');
 	var ACCESS_KEY = window.RB_WEB3FORMS_KEY || 'PASTE_YOUR_WEB3FORMS_ACCESS_KEY_HERE';
 	var ENDPOINT = 'https://api.web3forms.com/submit', MAIL = 'support@reconbrief.in', loadedAt = Date.now();
 	var form = document.getElementById('enquiry-form'), box = document.getElementById('zf-status'), btn = document.getElementById('formsubmit');
-	var sending = false, locked = false, ctl = null;
+	var sending = false, locked = false, wakeAt = 0;
 	function $(id){ return document.getElementById(id); }
 	function say(kind, title, text, withMail){
 		box.className = 'form-status show ' + kind; box.textContent = '';
@@ -87,7 +91,7 @@
 	function clear(){ [].forEach.call(form.querySelectorAll('.field.bad'), function(w){ w.classList.remove('bad'); var i = w.querySelector('input,textarea'); if (i) i.setAttribute('aria-invalid', 'false'); }); $('zf-privacy').classList.remove('bad'); $('zf-perr').style.visibility = 'hidden'; }
 	function valid(){
 		clear();
-		if (!$('f-name').value.trim()) return bad('f-name', 'Full Name cannot be empty.');
+		if ($('f-name').value.trim().length < 2) return bad('f-name', 'Please enter your full name.');
 		var e = $('f-email').value.trim();
 		if (!e) return bad('f-email', 'Email cannot be empty.');
 		if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)) return bad('f-email', 'Please enter a valid email address.');
@@ -95,6 +99,48 @@
 		if (!$('f-consent').checked) { $('zf-privacy').classList.add('bad'); $('zf-perr').style.visibility = 'visible'; $('f-consent').focus(); return false; }
 		return true;
 	}
+
+	/* The CRM may be asleep (free hosting). Nudge it awake when the page opens and when the visitor starts typing. */
+	function wakeCrm(){ if (Date.now() - wakeAt < 180000) return; wakeAt = Date.now(); try { fetch(CRM_URL + '/v1/health/live', { mode: 'no-cors', cache: 'no-store' }).catch(function(){}); } catch (x) {} }
+	wakeCrm(); form.addEventListener('focusin', wakeCrm);
+
+	/* Campaign tags: remembered from the first page of this visit (see utm-capture.js), or read from this page's address. */
+	function campaign(){
+		var o = {}; try { o = JSON.parse(sessionStorage.getItem('rb-utm') || '{}'); } catch (x) {}
+		try { var q = new URLSearchParams(location.search); ['utm_source', 'utm_medium', 'utm_campaign'].forEach(function(k){ if (q.get(k)) o[k] = q.get(k).slice(0, 120); }); } catch (x) {}
+		return o;
+	}
+	function cleanPhone(v){ v = (v || '').replace(/[^0-9+()\-\s]/g, '').trim(); return v.length >= 6 ? v.slice(0, 30) : ''; }
+	function consentText(){ var el = $('zf-ptxt'); return el ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 500) : 'Agreed to the Privacy Policy'; }
+
+	function postCrm(){
+		var c = campaign();
+		var body = JSON.stringify({ name: $('f-name').value.trim(), email: $('f-email').value.trim(), company: $('f-company').value.trim(), phone: cleanPhone($('f-phone').value) || undefined,
+			message: $('f-message').value.trim() || undefined, consent: true, consentText: consentText(), pageUrl: location.href.slice(0, 300),
+			utmSource: c.utm_source, utmMedium: c.utm_medium, utmCampaign: c.utm_campaign, hpField: '', elapsedMs: Date.now() - loadedAt });
+		function attempt(n){
+			var ctl = new AbortController(), to = setTimeout(function(){ ctl.abort(); }, 25000);
+			return fetch(CRM_URL + '/v1/public/contact-form', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body, signal: ctl.signal })
+			.then(function(r){
+				clearTimeout(to); if (r.ok) return true;
+				if (r.status >= 400 && r.status < 500) return r.json().catch(function(){ return {}; }).then(function(j){ var e = new Error(j.message || 'rejected'); e.final = true; e.status = r.status; throw e; });
+				throw new Error('CRM error ' + r.status);
+			})
+			.catch(function(e){ clearTimeout(to); if (e.final || n >= 2) throw e; return new Promise(function(go){ setTimeout(go, 6000); }).then(function(){ return attempt(n + 1); }); });
+		}
+		return attempt(1);
+	}
+	function postWeb3(){
+		if (ACCESS_KEY.indexOf('PASTE_') === 0) return Promise.reject(new Error('Web3Forms key not set'));
+		var ctl = new AbortController(), to = setTimeout(function(){ ctl.abort(); }, 20000);
+		return fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, signal: ctl.signal,
+			body: JSON.stringify({ access_key: ACCESS_KEY, subject: 'New website enquiry - Recon Brief', from_name: 'Recon Brief website',
+				name: $('f-name').value.trim(), email: $('f-email').value.trim(), company: $('f-company').value.trim(), phone: $('f-phone').value.trim(),
+				message: $('f-message').value.trim(), consent: 'Agreed to the Privacy Policy on ' + new Date().toISOString(), page: location.href, botcheck: '' }) })
+		.then(function(r){ clearTimeout(to); return r.json().catch(function(){ return {}; }).then(function(j){ if (r.ok && j.success === true) return true; throw new Error('Web3Forms refused'); }); })
+		.catch(function(e){ clearTimeout(to); throw e; });
+	}
+
 	$('f-consent').addEventListener('click', function(){ if (this.checked) { $('zf-privacy').classList.remove('bad'); $('zf-perr').style.visibility = 'hidden'; } });
 	form.addEventListener('submit', function(ev){
 		ev.preventDefault();
@@ -102,20 +148,22 @@
 		if (form.elements['botcheck'].checked) return;                          /* spam trap: bots tick the hidden box */
 		if (!valid()) return;
 		if (Date.now() - loadedAt < 2000) { say('info', 'One moment', 'Please check your details and press send again.'); return; }
-		if (ACCESS_KEY.indexOf('PASTE_') === 0) { say('info', 'This form is not connected to email yet.', 'Please email us directly instead.', true); return; }
 		sending = true; busy(true); say('info', 'Sending your enquiry', 'One moment, please.');
-		ctl = new AbortController(); var to = setTimeout(function(){ ctl.abort(); }, 20000);
-		fetch(ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, signal: ctl.signal,
-			body: JSON.stringify({ access_key: ACCESS_KEY, subject: 'New website enquiry - Recon Brief', from_name: 'Recon Brief website',
-				name: $('f-name').value.trim(), email: $('f-email').value.trim(), company: $('f-company').value.trim(), phone: $('f-phone').value.trim(),
-				message: $('f-message').value.trim(), consent: 'Agreed to the Privacy Policy on ' + new Date().toISOString(), page: location.href, botcheck: '' }) })
-		.then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ return { ok: r.ok, j: j }; }); })
-		.then(function(res){
-			clearTimeout(to); sending = false; busy(false);
-			if (res.ok && res.j.success === true) { say('good', 'Thank you. Your enquiry has been received.', 'We will review it and get back to you as soon as possible.'); form.reset(); locked = true; btn.setAttribute('disabled', 'true'); }
-			else { say('fail', 'Your enquiry could not be sent.', 'Please try again, or email us directly. What you typed is still here.', true); }
-		})
-		.catch(function(){ clearTimeout(to); sending = false; busy(false); say('fail', 'Your enquiry could not be sent.', 'Please check your connection and try again, or email us directly. What you typed is still here.', true); });
+		var slow = setTimeout(function(){ if (sending) say('info', 'Still sending', 'Our server is waking up. Please keep this page open for a few more seconds.'); }, 8000);
+		var done = false, pending = 2, limited = '';
+		function ok(){
+			if (done) return; done = true; clearTimeout(slow); sending = false; busy(false);
+			say('good', 'Thank you. Your enquiry has been received.', 'We will review it and get back to you as soon as possible.');
+			form.reset(); locked = true; btn.setAttribute('disabled', 'true');
+		}
+		function no(e){
+			if (e && e.status === 429 && !limited) limited = e.message;
+			pending--; if (pending > 0 || done) return;
+			clearTimeout(slow); sending = false; busy(false);
+			say('fail', limited ? 'Please wait a little before sending another message.' : 'Your enquiry could not be sent.', limited || 'Please try again, or email us directly. What you typed is still here.', true);
+		}
+		postCrm().then(ok, no);
+		postWeb3().then(ok, no);
 	});
 	form.addEventListener('input', function(){ if (locked && !sending) { locked = false; btn.removeAttribute('disabled'); box.className = 'form-status'; } });
 })();

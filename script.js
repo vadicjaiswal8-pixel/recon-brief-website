@@ -1,3 +1,14 @@
+/* Add this at the very top of script.js (it runs on every page).
+   Remembers the campaign tags (utm_source, utm_medium, utm_campaign) from the first page of a visit,
+   so the contact form can report where the visitor came from, even after they browse to another page. */
+(function(){
+	try {
+		var q = new URLSearchParams(location.search), o = {}, found = false;
+		['utm_source', 'utm_medium', 'utm_campaign'].forEach(function(k){ var v = q.get(k); if (v) { o[k] = v.slice(0, 120); found = true; } });
+		if (found && !sessionStorage.getItem('rb-utm')) sessionStorage.setItem('rb-utm', JSON.stringify(o));
+	} catch (e) {}
+})();
+
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* Mobile menu */
